@@ -67,3 +67,4 @@ class HealthResponse(BaseModel):
     interval_sec: float
     buffered: int
     version: str
+    auth_required: bool = False

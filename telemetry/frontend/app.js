@@ -5,8 +5,9 @@
   const HISTORY_WINDOW_SEC = 900;
   const HISTORY_STEP_SEC = 5;
   const PROCESS_LIMIT = 10;
+  const TOKEN_STORAGE_KEY = "telemetry.token";
 
-  const token = new URLSearchParams(window.location.search).get("token");
+  let token = "";
   const state = {
     charts: { load: null, net: null },
     lastPoint: null,
@@ -16,11 +17,58 @@
     reconnectTimer: null,
     toastTimer: null,
     hasConnected: false,
+    authRequired: false,
+    authFailureHandled: false,
+    reconnectEnabled: true,
+    started: false,
   };
 
   const $ = (id) => document.getElementById(id);
 
-  const isFiniteNumber = (value) => Number.isFinite(Number(value));
+  function readStoredToken() {
+    try {
+      return window.localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  function writeStoredToken(value) {
+    try {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, value);
+    } catch (error) {
+      /* localStorage may be unavailable (private mode, disabled storage) */
+    }
+  }
+
+  function removeStoredToken() {
+    try {
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch (error) {
+      /* ignore */
+    }
+  }
+
+  function setAuthGate(visible) {
+    const gate = $("auth-gate");
+    if (!gate) return;
+    gate.hidden = !visible;
+    document.body.classList.toggle("auth-locked", visible);
+    if (visible) {
+      const input = $("auth-token");
+      if (input) {
+        input.value = "";
+        window.setTimeout(() => input.focus(), 0);
+      }
+    }
+  }
+
+  function showAuthError(message) {
+    const error = $("auth-error");
+    if (!error) return;
+    error.textContent = message || "";
+    error.hidden = !message;
+  }
 
   function num(value, digits = 1) {
     if (value === null || value === undefined || value === "") return "—";
@@ -56,7 +104,38 @@
   function apiFetch(path, options = {}) {
     const headers = new Headers(options.headers || {});
     if (token) headers.set("Authorization", `Bearer ${token}`);
-    return fetch(path, { ...options, headers });
+    return fetch(path, { ...options, headers }).then((response) => {
+      if (response.status === 401) {
+        handleUnauthorized();
+      }
+      return response;
+    });
+  }
+
+  function stopConnection() {
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+    if (state.ws) {
+      try {
+        state.ws.close();
+      } catch (error) {
+        /* ignore */
+      }
+      state.ws = null;
+    }
+  }
+
+  function handleUnauthorized() {
+    if (state.authFailureHandled) return;
+    state.authFailureHandled = true;
+    state.authRequired = true;
+    state.reconnectEnabled = false;
+    token = "";
+    removeStoredToken();
+    stopConnection();
+    setStatus("offline");
+    showAuthError("Токен недействителен. Введите его снова.");
+    setAuthGate(true);
   }
 
   function showToast(message) {
@@ -433,6 +512,8 @@
   }
 
   function connect() {
+    if (!state.reconnectEnabled) return;
+    if (state.authRequired && !token) return;
     if (
       state.ws &&
       (state.ws.readyState === WebSocket.OPEN ||
@@ -498,6 +579,7 @@
     };
     socket.onclose = () => {
       state.ws = null;
+      if (!state.reconnectEnabled) return;
       setStatus("offline");
       scheduleReconnect();
     };
@@ -582,22 +664,131 @@
     }
   }
 
-  async function init() {
-    $("host-label").textContent = window.location.host;
-    initExportRange();
-    createCharts();
-    $("interval-select").addEventListener("change", (event) => {
-      changeInterval(event.target.value);
-    });
-    $("export-csv").addEventListener("click", () => downloadExport("csv"));
-    $("export-json").addEventListener("click", () => downloadExport("json"));
+  async function verifyToken(candidate) {
+    try {
+      const response = await fetch("/api/v1/auth/verify", {
+        headers: { Authorization: `Bearer ${candidate}` },
+      });
+      if (response.ok) return "ok";
+      if (response.status === 401) return "invalid";
+      return "error";
+    } catch (error) {
+      return "error";
+    }
+  }
+
+  async function detectAuthRequired() {
+    try {
+      const response = await fetch("/health", {
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) return false;
+      const payload = await response.json();
+      return Boolean(payload.auth_required);
+    } catch (error) {
+      return false;
+    }
+  }
+
+  async function startApp() {
+    state.reconnectEnabled = true;
+    state.authFailureHandled = false;
+    setAuthGate(false);
+
+    if (!state.started) {
+      state.started = true;
+      $("host-label").textContent = window.location.host;
+      initExportRange();
+      createCharts();
+      $("interval-select").addEventListener("change", (event) => {
+        changeInterval(event.target.value);
+      });
+      $("export-csv").addEventListener("click", () => downloadExport("csv"));
+      $("export-json").addEventListener("click", () => downloadExport("json"));
+    }
+
     await Promise.allSettled([loadConfig(), loadHistory()]);
     connect();
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", init, { once: true });
-  } else {
+  async function handleAuthSubmit(event) {
+    event.preventDefault();
+    const input = $("auth-token");
+    const submit = $("auth-submit");
+    const candidate = (input ? input.value : "").trim();
+    if (!candidate) {
+      showAuthError("Введите токен доступа.");
+      if (input) input.focus();
+      return;
+    }
+
+    showAuthError("");
+    if (submit) {
+      submit.disabled = true;
+      submit.textContent = "Проверка…";
+    }
+    const result = await verifyToken(candidate);
+    if (submit) {
+      submit.disabled = false;
+      submit.textContent = "Войти";
+    }
+
+    if (result === "ok") {
+      token = candidate;
+      writeStoredToken(candidate);
+      showAuthError("");
+      await startApp();
+      return;
+    }
+
+    showAuthError(
+      result === "invalid"
+        ? "Неверный токен. Попробуйте ещё раз."
+        : "Не удалось проверить токен. Проверьте соединение."
+    );
+    if (input) {
+      input.select();
+      input.focus();
+    }
+  }
+
+  async function init() {
+    token = readStoredToken();
+
+    state.authRequired = await detectAuthRequired();
+    if (!state.authRequired) {
+      await startApp();
+      return;
+    }
+
+    if (token) {
+      const result = await verifyToken(token);
+      if (result === "ok") {
+        writeStoredToken(token);
+        await startApp();
+        return;
+      }
+      token = "";
+      removeStoredToken();
+      showAuthError(
+        result === "invalid"
+          ? "Сохранённый токен недействителен. Введите токен доступа."
+          : "Не удалось проверить токен. Проверьте соединение и повторите ввод."
+      );
+    }
+
+    setAuthGate(true);
+  }
+
+  function bootstrap() {
+    const form = $("auth-form");
+    if (form) form.addEventListener("submit", handleAuthSubmit);
     init();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootstrap, { once: true });
+  } else {
+    bootstrap();
   }
 })();

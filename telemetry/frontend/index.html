@@ -143,6 +143,30 @@
     <span><span id="footer-meta"></span> · <span id="footer-updated"></span></span>
   </footer>
 
+  <div id="auth-gate" class="auth-gate" hidden>
+    <form id="auth-form" class="auth-card" novalidate>
+      <div class="auth-logo" aria-hidden="true">◈</div>
+      <h1>Доступ к телеметрии</h1>
+      <p class="auth-hint">
+        Сервер защищён токеном. Введите токен доступа, чтобы продолжить.
+        Токен сохраняется только в этом браузере.
+      </p>
+      <label class="auth-field" for="auth-token">
+        <span>Токен</span>
+        <input
+          id="auth-token"
+          name="token"
+          type="password"
+          autocomplete="current-password"
+          spellcheck="false"
+          required
+        >
+      </label>
+      <p id="auth-error" class="auth-error" role="alert" hidden></p>
+      <button type="submit" id="auth-submit" class="button primary">Войти</button>
+    </form>
+  </div>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="/vendor/chart.umd.min.js"></script>

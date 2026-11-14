@@ -283,6 +283,18 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return ConfigResponse(status="ok", interval_sec=interval)
 
+    @router.get("/auth/verify")
+    async def verify_auth() -> Dict[str, Any]:
+        """Validate the supplied Bearer token.
+
+        The auth middleware already rejected missing or invalid tokens, so
+        reaching this handler means the request is authorized.
+        """
+        return {
+            "status": "ok",
+            "auth_required": bool(active_settings.auth_token),
+        }
+
     @router.get("/config")
     async def get_config(request: Request) -> Dict[str, Any]:
         collector_obj = get_collector(request)
@@ -305,6 +317,7 @@ def create_app(
             interval_sec=collector_obj.interval_sec,
             buffered=len(storage_obj),
             version=__version__,
+            auth_required=bool(active_settings.auth_token),
         )
 
     @app.websocket("/ws/metrics")
