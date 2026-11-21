@@ -49,6 +49,7 @@
 │       ├── index.html
 │       ├── style.css
 │       ├── app.js
+        ├── icon.png
 │       └── vendor/chart.umd.min.js   # Chart.js 4.4.7, MIT, локально
 ├── tests/
 │   ├── conftest.py
@@ -228,8 +229,8 @@ cd /home/stas/Telemetry
 Артефакты:
 
 ```text
-dist/telemetry-1.0.0-py3-none-any.whl
-dist/telemetry-1.0.0.tar.gz
+dist/telemetry-1.1.0-py3-none-any.whl
+dist/telemetry-1.1.0.tar.gz
 ```
 
 В wheel включены `telemetry/frontend/*` и `frontend/vendor/chart.umd.min.js`
@@ -238,7 +239,7 @@ dist/telemetry-1.0.0.tar.gz
 Проверка установленного пакета:
 
 ```bash
-.venv/bin/python -m pip install --no-deps --force-reinstall dist/pi_telemetry-1.0.0-py3-none-any.whl
+.venv/bin/python -m pip install --no-deps --force-reinstall dist/telemetry-1.1.0-py3-none-any.whl
 .venv/bin/python -c "from telemetry.config import Settings; print(Settings().frontend_dir)"
 ```
 

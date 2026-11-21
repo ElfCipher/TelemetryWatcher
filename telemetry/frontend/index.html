@@ -6,11 +6,14 @@
   <meta name="color-scheme" content="dark">
   <title>Телеметрия</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="icon" type="image/png" href="/icon.png">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="logo" aria-hidden="true">◈</span>
+      <span class="logo" aria-hidden="true">
+        <img src="icon.png" alt="Описание" width="36" height="36">
+      </span>
       <div>
         <h1>Телеметрия</h1>
         <p id="host-label">системный монитор</p>
@@ -20,12 +23,10 @@
       <label class="interval-control" for="interval-select">
         <span>Интервал</span>
         <select id="interval-select">
-          <option value="0.5">0.5 с</option>
           <option value="1">1 с</option>
           <option value="2" selected>2 с</option>
           <option value="5">5 с</option>
           <option value="10">10 с</option>
-          <option value="30">30 с</option>
         </select>
       </label>
       <span id="connection" class="badge badge-offline" role="status" aria-live="polite">

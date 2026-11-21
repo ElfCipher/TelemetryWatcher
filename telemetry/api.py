@@ -25,6 +25,7 @@ from .models import (
     HealthResponse,
     MetricPoint,
     ProcessInfo,
+    VerifiedAuth
 )
 from .storage import MetricsStorage
 
@@ -283,17 +284,18 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return ConfigResponse(status="ok", interval_sec=interval)
 
-    @router.get("/auth/verify")
-    async def verify_auth() -> Dict[str, Any]:
+    @router.get("/auth/verify", response_model=VerifiedAuth)
+    async def verify_auth(request: Request) -> VerifiedAuth:
         """Validate the supplied Bearer token.
 
         The auth middleware already rejected missing or invalid tokens, so
         reaching this handler means the request is authorized.
         """
-        return {
-            "status": "ok",
-            "auth_required": bool(active_settings.auth_token),
-        }
+        return VerifiedAuth(
+            status="ok",
+            auth_required=bool(active_settings.auth_token),
+            boot_time=int(get_collector(request).boot_time())
+        )
 
     @router.get("/config")
     async def get_config(request: Request) -> Dict[str, Any]:

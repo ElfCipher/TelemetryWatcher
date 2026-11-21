@@ -243,14 +243,14 @@ def test_health(client):
     assert payload["status"] == "ok"
     assert payload["interval_sec"] == 2.0
     assert payload["buffered"] == 0
-    assert payload["version"] == "1.0.0"
+    assert payload["version"] == "1.1.0"
     assert payload["auth_required"] is False
 
 
 def test_auth_verify_without_token_configured(client):
     response = client.get("/api/v1/auth/verify")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "auth_required": False}
+    assert response.json() == {"status": "ok", "auth_required": False, "boot_time": 123456}
 
 
 def test_auth_verify_endpoint(settings, storage, collector):
@@ -275,7 +275,7 @@ def test_auth_verify_endpoint(settings, storage, collector):
             headers={"Authorization": "Bearer topsecret"},
         )
         assert response.status_code == 200
-        assert response.json() == {"status": "ok", "auth_required": True}
+        assert response.json() == {"status": "ok", "auth_required": True, "boot_time": 123456}
         assert client.get("/health").json()["auth_required"] is True
 
 

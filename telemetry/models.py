@@ -54,7 +54,7 @@ class MetricPoint(BaseModel):
 
 
 class ConfigUpdate(BaseModel):
-    interval_sec: float = Field(..., gt=0, description="Collection interval in seconds")
+    interval_sec: float = Field(..., ge=1, le=30, description="Collection interval in seconds")
 
 
 class ConfigResponse(BaseModel):
@@ -65,6 +65,12 @@ class ConfigResponse(BaseModel):
 class HealthResponse(BaseModel):
     status: str
     interval_sec: float
-    buffered: int
+    buffered: int = Field(..., description="How much points are stored in server")
     version: str
-    auth_required: bool = False
+    auth_required: bool = Field(False, description="Server is awaiting access token")
+
+
+class VerifiedAuth(BaseModel):
+    status: str = Field(default="ok", description="Is it success to verify token")
+    auth_required: bool = Field(..., description="Server is requeried access token")
+    boot_time: int = Field(..., description="Start time system")

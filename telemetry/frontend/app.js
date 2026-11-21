@@ -21,6 +21,7 @@
     authFailureHandled: false,
     reconnectEnabled: true,
     started: false,
+    bootTime: 0,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -669,7 +670,11 @@
       const response = await fetch("/api/v1/auth/verify", {
         headers: { Authorization: `Bearer ${candidate}` },
       });
-      if (response.ok) return "ok";
+      if (response.ok) {
+        const payload = await response.json();
+        state.bootTime = payload.boot_time;
+        return "ok";
+      }
       if (response.status === 401) return "invalid";
       return "error";
     } catch (error) {
@@ -697,7 +702,8 @@
 
     if (!state.started) {
       state.started = true;
-      $("host-label").textContent = window.location.host;
+      const fromSec = new Date(state.bootTime * 1000);
+      $("host-label").textContent = "Сервер работает с " + fromSec.toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' });
       initExportRange();
       createCharts();
       $("interval-select").addEventListener("change", (event) => {

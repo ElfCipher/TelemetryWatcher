@@ -102,6 +102,7 @@ class MetricsCollector:
         self._task: Optional[asyncio.Task] = None
         self._wake = asyncio.Event()
         self._stop = False
+        self._boot_time = psutil.boot_time()
 
     @property
     def storage(self) -> MetricsStorage:
@@ -110,6 +111,9 @@ class MetricsCollector:
     @property
     def interval_sec(self) -> float:
         return self._interval
+
+    def boot_time(self) -> float:
+        return self._boot_time
 
     @property
     def is_running(self) -> bool:

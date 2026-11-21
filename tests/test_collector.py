@@ -32,6 +32,7 @@ class FakePsutil:
         self.temperatures: Dict[str, List[Any]] = {}
         self.processes: List[Any] = []
         self.fail: set = set()
+        self._boot_time = 123456
 
     def _check(self, name: str) -> None:
         if name in self.fail:
@@ -68,6 +69,8 @@ class FakePsutil:
                 raise item
             yield SimpleNamespace(info=item)
 
+    def boot_time(self):
+        return self._boot_time
 
 @pytest.fixture
 def fake_psutil(monkeypatch):
