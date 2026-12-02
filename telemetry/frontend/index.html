@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>Телеметрия</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=1.1.2">
   <link rel="icon" type="image/png" href="/icon.png">
 </head>
 <body>
@@ -57,11 +57,14 @@
         <strong id="mem-value" class="card-value">—</strong>
         <span id="mem-sub" class="card-sub">—</span>
       </article>
-      <article class="card">
-        <span class="card-label">Диск</span>
-        <strong id="disk-value" class="card-value">—</strong>
-        <span id="disk-sub" class="card-sub">—</span>
-      </article>
+      <details id="disk-card" class="card disk-card">
+        <summary class="disk-card-summary">
+          <span class="card-label">Диски</span>
+          <strong id="disk-value" class="card-value">—</strong>
+          <span id="disk-sub" class="card-sub">нет данных</span>
+        </summary>
+        <div id="disk-detail" class="disk-detail"></div>
+      </details>
       <article class="card">
         <span class="card-label">Приём</span>
         <strong id="rx-value" class="card-value">—</strong>
@@ -171,6 +174,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="/vendor/chart.umd.min.js"></script>
-  <script src="/app.js" defer></script>
+  <script src="/app.js?v=1.1.2" defer></script>
 </body>
 </html>

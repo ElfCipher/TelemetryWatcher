@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 
 from fastapi.testclient import TestClient
 
@@ -25,6 +26,9 @@ def test_current_metrics(seeded_client):
     assert payload["temperature_c"] == 48.2
     assert payload["memory"]["total"] == 3936.0
     assert payload["network"]["bytes_recv"] == 1234567
+    assert len(payload["disks"]) == 1
+    assert payload["disks"][0]["name"] == "sda"
+    assert payload["disks"][0]["percent"] == 40.5
     assert len(payload["top_processes"]) == 2
 
 
@@ -168,9 +172,12 @@ def test_export_csv(client, seed, make_point):
     assert rows[1][1] == "12.5"
     assert rows[1][2] == "46.7"
     assert rows[1][3] == "48.2"
-    assert rows[1][4] == "40.5"
-    assert rows[1][5] == "987654"
-    assert rows[1][6] == "1234567"
+    assert rows[1][4] == "987654"
+    assert rows[1][5] == "1234567"
+    disks = json.loads(rows[1][-1])
+    assert len(disks) == 1
+    assert disks[0]["name"] == "sda"
+    assert disks[0]["mountpoint"] == "/"
     assert rows[-1][3] == ""
 
 
@@ -243,7 +250,7 @@ def test_health(client):
     assert payload["status"] == "ok"
     assert payload["interval_sec"] == 2.0
     assert payload["buffered"] == 0
-    assert payload["version"] == "1.1.0"
+    assert payload["version"] == "1.2.0"
     assert payload["auth_required"] is False
 
 

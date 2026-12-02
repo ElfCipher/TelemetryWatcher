@@ -283,6 +283,154 @@
     };
   }
 
+  function disksFromPoint(point) {
+    if (Array.isArray(point.disks) && point.disks.length > 0) {
+      return point.disks;
+    }
+    // Compatibility with points stored before per-disk collection existed.
+    const disk = point.disk || {};
+    if (!Number(disk.total) && !Number(disk.used)) return [];
+    return [
+      {
+        name: "диск",
+        device: "",
+        mountpoint: "/",
+        mountpoints: ["/"],
+        total: disk.total,
+        used: disk.used,
+        percent: disk.percent,
+        read_bytes: disk.read_bytes,
+        write_bytes: disk.write_bytes,
+      },
+    ];
+  }
+
+  function diskMountpoints(disk) {
+    const mountpoints = Array.isArray(disk.mountpoints)
+      ? disk.mountpoints.filter(Boolean)
+      : [];
+    if (mountpoints.length === 0 && disk.mountpoint) {
+      mountpoints.push(disk.mountpoint);
+    }
+    return mountpoints;
+  }
+
+  function diskDetailRow(label, value) {
+    const row = document.createElement("div");
+    row.className = "disk-detail-row";
+    const key = document.createElement("span");
+    key.className = "disk-detail-label";
+    key.textContent = label;
+    const text = document.createElement("span");
+    text.className = "disk-detail-value";
+    text.textContent = value;
+    row.append(key, text);
+    return row;
+  }
+
+  function buildDiskSection(disk, index) {
+    const item = document.createElement("div");
+    item.className = "disk-item";
+
+    const head = document.createElement("div");
+    head.className = "disk-item-head";
+    const name = document.createElement("span");
+    name.className = "disk-item-name";
+    name.textContent = disk.name || disk.device || `диск ${index + 1}`;
+    const status = document.createElement("span");
+    status.className = "disk-item-status";
+
+    const totalMb = Number(disk.total);
+    const usedMb = Number(disk.used);
+    const hasTotal = Number.isFinite(totalMb) && totalMb > 0;
+    const hasUsage = Boolean(disk.mountpoint) && hasTotal;
+    if (hasUsage) {
+      status.textContent = `занято ${num(disk.percent)}%`;
+    } else if (hasTotal) {
+      status.textContent = "не смонтирован";
+    } else {
+      status.textContent = "нет данных";
+    }
+    head.append(name, status);
+    item.appendChild(head);
+
+    if (hasUsage) {
+      const meter = document.createElement("div");
+      meter.className = "disk-detail-meter";
+      const fill = document.createElement("span");
+      const percent = Number(disk.percent) || 0;
+      fill.style.width = `${Math.min(100, Math.max(0, percent))}%`;
+      meter.appendChild(fill);
+      item.appendChild(meter);
+    }
+
+    const mountpoints = diskMountpoints(disk);
+    const grid = document.createElement("div");
+    grid.className = "disk-detail-grid";
+    grid.append(
+      diskDetailRow("Устройство", disk.device || disk.name || "—"),
+      diskDetailRow("Файловая система", disk.fstype || "—"),
+      diskDetailRow(
+        "Монтирование",
+        mountpoints.length ? mountpoints.join(", ") : "не смонтирован"
+      ),
+      diskDetailRow(
+        "Занято",
+        hasUsage ? formatBytes(usedMb * 1024 * 1024, 1) : "—"
+      ),
+      diskDetailRow(
+        "Свободно",
+        hasUsage
+          ? formatBytes(Math.max(0, totalMb - usedMb) * 1024 * 1024, 1)
+          : "—"
+      ),
+      diskDetailRow(
+        "Всего",
+        hasTotal ? formatBytes(totalMb * 1024 * 1024, 1) : "—"
+      ),
+      diskDetailRow("Прочитано", formatBytes(disk.read_bytes)),
+      diskDetailRow("Записано", formatBytes(disk.write_bytes))
+    );
+    item.appendChild(grid);
+    return item;
+  }
+
+  function renderDiskCard(disks) {
+    const value = $("disk-value");
+    const sub = $("disk-sub");
+    const detail = $("disk-detail");
+    if (!value || !sub || !detail) return;
+
+    const items = Array.isArray(disks) ? disks : [];
+    if (items.length === 0) {
+      value.textContent = "—";
+      sub.textContent = "нет данных";
+      detail.replaceChildren();
+      return;
+    }
+
+    let totalMb = 0;
+    let usedMb = 0;
+    for (const disk of items) {
+      totalMb += Math.max(0, Number(disk.total) || 0);
+      usedMb += Math.max(0, Number(disk.used) || 0);
+    }
+    const percent = totalMb > 0 ? (usedMb / totalMb) * 100 : 0;
+
+    value.textContent = totalMb > 0 ? `${num(percent)}%` : "—";
+    sub.textContent =
+      totalMb > 0
+        ? `${formatBytes(usedMb * 1024 * 1024, 1)} из ${formatBytes(
+            totalMb * 1024 * 1024,
+            1
+          )} · ${items.length} шт.`
+        : `${items.length} шт. · нет данных`;
+
+    detail.replaceChildren(
+      ...items.map((disk, index) => buildDiskSection(disk, index))
+    );
+  }
+
   function renderProcesses(processes) {
     const body = $("processes-body");
     if (!body) return;
@@ -337,7 +485,6 @@
     state.lastPoint = point;
     const cpu = point.cpu || {};
     const memory = point.memory || {};
-    const disk = point.disk || {};
     const network = point.network || {};
     const rates = networkRates(state.lastNet, point);
     state.lastNet = {
@@ -378,11 +525,8 @@
       0
     )} МБ`;
 
-    $("disk-value").textContent = `${num(disk.percent)}%`;
-    $("disk-sub").textContent = `${num(disk.used, 0)} / ${num(
-      disk.total,
-      0
-    )} МБ`;
+    const disks = disksFromPoint(point);
+    renderDiskCard(disks);
 
     $("rx-value").textContent = `${num(rates.recv, 1)} КБ/с`;
     $("rx-sub").textContent = `всего ${formatBytes(network.bytes_recv)}`;
@@ -454,6 +598,8 @@
             },
           }
         : null;
+      const latest = points[points.length - 1];
+      renderDiskCard(disksFromPoint(latest));
       load.update("none");
       net.update("none");
     } catch (error) {

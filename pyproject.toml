@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "telemetry"
-version = "1.1.0"
+version = "1.2.0"
 description = "Lightweight system telemetry service for Linux"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -36,6 +36,7 @@ include = ["telemetry*"]
 [tool.setuptools.package-data]
 telemetry = [
     "frontend/*.html",
+    "frontend/*.png",
     "frontend/*.css",
     "frontend/*.js",
     "frontend/vendor/*.js",

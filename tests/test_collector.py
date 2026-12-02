@@ -23,6 +23,11 @@ class FakePsutil:
             total=40 * 1024**2, used=10 * 1024**2, percent=25.0
         )
         self.disk_io = SimpleNamespace(read_bytes=123456, write_bytes=654321)
+        self.partitions = [
+            SimpleNamespace(device="/dev/sda1", mountpoint="/", fstype="ext4")
+        ]
+        self.disk_usage_map: Dict[str, Any] = {"/": self.disk}
+        self.disk_io_per_disk: Dict[str, Any] = {"sda": self.disk_io}
         self.net = SimpleNamespace(
             bytes_sent=987654,
             bytes_recv=1234567,
@@ -46,13 +51,17 @@ class FakePsutil:
         self._check("memory")
         return self.memory
 
+    def disk_partitions(self, all=False):
+        self._check("partitions")
+        return list(self.partitions)
+
     def disk_usage(self, path):
         self._check("disk")
-        return self.disk
+        return self.disk_usage_map.get(path, self.disk)
 
-    def disk_io_counters(self):
+    def disk_io_counters(self, perdisk=False):
         self._check("disk_io")
-        return self.disk_io
+        return dict(self.disk_io_per_disk) if perdisk else self.disk_io
 
     def net_io_counters(self):
         self._check("net")
@@ -108,11 +117,20 @@ def test_collect_full_point(fake_psutil, tmp_path):
         "available": 2048.0,
         "percent": 50.0,
     }
-    assert point["disk"]["total"] == 40.0
-    assert point["disk"]["used"] == 10.0
-    assert point["disk"]["percent"] == 25.0
-    assert point["disk"]["read_bytes"] == 123456
-    assert point["disk"]["write_bytes"] == 654321
+
+    assert len(point["disks"]) == 1
+    assert point["disks"][0] == {
+        "name": "sda",
+        "device": "/dev/sda",
+        "mountpoint": "/",
+        "mountpoints": ["/"],
+        "fstype": "ext4",
+        "total": 40.0,
+        "used": 10.0,
+        "percent": 25.0,
+        "read_bytes": 123456,
+        "write_bytes": 654321,
+    }
     assert point["network"] == {
         "bytes_sent": 987654,
         "bytes_recv": 1234567,
@@ -121,6 +139,44 @@ def test_collect_full_point(fake_psutil, tmp_path):
     }
     assert len(point["top_processes"]) == 5
     assert [process["pid"] for process in point["top_processes"]] == [2, 6, 5, 3, 4]
+
+
+def test_collect_all_physical_disks(fake_psutil, tmp_path):
+    mib = 1024**2
+    fake_psutil.partitions = [
+        SimpleNamespace(device="/dev/sda1", mountpoint="/", fstype="ext4"),
+        SimpleNamespace(device="/dev/sda2", mountpoint="/home", fstype="ext4"),
+        SimpleNamespace(device="/dev/sdb1", mountpoint="/mnt/usb", fstype="vfat"),
+        SimpleNamespace(device="/dev/loop0", mountpoint="/snap/core/1", fstype="squashfs"),
+        SimpleNamespace(device="tmpfs", mountpoint="/run", fstype="tmpfs"),
+    ]
+    fake_psutil.disk_usage_map = {
+        "/": SimpleNamespace(total=100 * mib, used=40 * mib, percent=40.0),
+        "/home": SimpleNamespace(total=50 * mib, used=10 * mib, percent=20.0),
+        "/mnt/usb": SimpleNamespace(total=200 * mib, used=150 * mib, percent=75.0),
+    }
+    fake_psutil.disk_io_per_disk = {
+        "sda": SimpleNamespace(read_bytes=1000, write_bytes=2000),
+        "sdb": SimpleNamespace(read_bytes=3000, write_bytes=4000),
+        "sdc": SimpleNamespace(read_bytes=500, write_bytes=600),
+        "loop0": SimpleNamespace(read_bytes=999, write_bytes=999),
+    }
+
+    collector = MetricsCollector(MetricsStorage())
+    point = collector.collect()
+
+    disks = {disk["name"]: disk for disk in point["disks"]}
+    assert set(disks) == {"sda", "sdb", "sdc"}
+    assert disks["sda"]["mountpoints"] == ["/", "/home"]
+    assert disks["sda"]["mountpoint"] == "/"
+    assert disks["sda"]["total"] == 150.0
+    assert disks["sda"]["used"] == 50.0
+    assert disks["sda"]["percent"] == 33.3
+    assert disks["sda"]["read_bytes"] == 1000
+    assert disks["sdb"]["device"] == "/dev/sdb"
+    assert disks["sdb"]["percent"] == 75.0
+    assert disks["sdc"]["mountpoint"] == ""
+    assert disks["sdc"]["total"] == 0.0
 
 
 def test_temperature_from_psutil(fake_psutil, tmp_path):
@@ -154,8 +210,8 @@ def test_collect_graceful_fallbacks(fake_psutil, tmp_path):
     fake_psutil.fail = {
         "cpu",
         "memory",
-        "disk",
         "disk_io",
+        "partitions",
         "net",
         "temperature",
         "processes",
@@ -167,8 +223,7 @@ def test_collect_graceful_fallbacks(fake_psutil, tmp_path):
     assert point["cpu"]["percent"] == 0.0
     assert point["cpu"]["per_cpu"] == []
     assert point["memory"] == {"total": 0.0, "available": 0.0, "percent": 0.0}
-    assert point["disk"]["total"] == 0.0
-    assert point["disk"]["read_bytes"] == 0
+    assert point["disks"][0]["total"] == 40.0
     assert point["network"]["bytes_sent"] == 0
     assert point["temperature_c"] is None
     assert point["top_processes"] == []

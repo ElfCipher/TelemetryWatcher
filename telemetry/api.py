@@ -6,6 +6,7 @@ import asyncio
 import csv
 import hmac
 import io
+import json
 import logging
 import math
 from contextlib import asynccontextmanager
@@ -25,7 +26,7 @@ from .models import (
     HealthResponse,
     MetricPoint,
     ProcessInfo,
-    VerifiedAuth
+    VerifiedAuth,
 )
 from .storage import MetricsStorage
 
@@ -36,15 +37,13 @@ CSV_COLUMNS = [
     "cpu_percent",
     "mem_percent",
     "temp_c",
-    "disk_percent",
     "net_sent",
     "net_recv",
     "mem_used_mb",
     "mem_total_mb",
-    "disk_used_mb",
-    "disk_total_mb",
     "net_packets_sent",
     "net_packets_recv",
+    "disks",
 ]
 
 
@@ -89,8 +88,8 @@ def _timestamp_label(value: float) -> str:
 def _csv_row(point: Dict[str, Any]) -> List[str]:
     cpu = point.get("cpu") or {}
     memory = point.get("memory") or {}
-    disk = point.get("disk") or {}
     network = point.get("network") or {}
+    disks = point.get("disks") or []
     mem_total = float(memory.get("total") or 0.0)
     mem_available = float(memory.get("available") or 0.0)
     return [
@@ -98,15 +97,13 @@ def _csv_row(point: Dict[str, Any]) -> List[str]:
         _number(cpu.get("percent")),
         _number(memory.get("percent")),
         _number(point.get("temperature_c")),
-        _number(disk.get("percent")),
         str(int(network.get("bytes_sent") or 0)),
         str(int(network.get("bytes_recv") or 0)),
         _number(max(0.0, mem_total - mem_available)),
         _number(mem_total),
-        _number(disk.get("used")),
-        _number(disk.get("total")),
         str(int(network.get("packets_sent") or 0)),
         str(int(network.get("packets_recv") or 0)),
+        json.dumps(disks, ensure_ascii=False, separators=(",", ":")),
     ]
 
 

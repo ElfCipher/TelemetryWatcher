@@ -236,6 +236,137 @@ main {
   text-overflow: ellipsis;
 }
 
+.disk-card {
+  padding: 0;
+  display: block;
+  overflow: hidden;
+}
+
+.disk-card > summary.disk-card-summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 104px;
+  position: relative;
+}
+
+.disk-card > summary.disk-card-summary::-webkit-details-marker {
+  display: none;
+}
+
+.disk-card > summary.disk-card-summary::after {
+  content: "▸";
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  color: var(--muted);
+  font-size: 13px;
+  transition: transform 0.15s ease;
+}
+
+.disk-card[open] > summary.disk-card-summary::after {
+  transform: rotate(90deg);
+}
+
+.disk-card[open] {
+  grid-column: 1 / -1;
+}
+
+.disk-card[open] > summary.disk-card-summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.disk-card .card-value {
+  font-size: 24px;
+}
+
+.disk-card .card-sub {
+  padding-right: 18px;
+}
+
+.disk-detail {
+  padding: 14px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.disk-item {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.disk-item + .disk-item {
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.disk-item-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.disk-item-name {
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.disk-item-status {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.disk-detail-meter {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+
+.disk-detail-meter span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+}
+
+.disk-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px 20px;
+}
+
+.disk-detail-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+  font-size: 12px;
+}
+
+.disk-detail-label {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.disk-detail-value {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
 .grid-charts {
   display: grid;
   grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);

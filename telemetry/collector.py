@@ -7,6 +7,7 @@ import inspect
 import logging
 import math
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -22,6 +23,39 @@ logger = logging.getLogger(__name__)
 DEFAULT_THERMAL_PATH = Path("/sys/class/thermal/thermal_zone0/temp")
 _MB = 1024.0 * 1024.0
 
+# Filesystems and devices that do not represent real attached storage.
+_PSEUDO_FS_TYPES = {
+    "autofs",
+    "binfmt_misc",
+    "bpf",
+    "cgroup",
+    "cgroup2",
+    "configfs",
+    "debugfs",
+    "devpts",
+    "devtmpfs",
+    "efivarfs",
+    "fusectl",
+    "hugetlbfs",
+    "mqueue",
+    "nsfs",
+    "overlay",
+    "proc",
+    "pstore",
+    "ramfs",
+    "rootfs",
+    "securityfs",
+    "sysfs",
+    "tmpfs",
+    "tracefs",
+}
+_PSEUDO_DEVICE_PREFIXES = ("/dev/loop", "/dev/ram", "/dev/zram", "/dev/fd")
+_PSEUDO_DISK_RE = re.compile(r"^(?:loop|ram|zram|fd)\d*$")
+_PARTITION_SUFFIX_RE = re.compile(r"p\d+$")
+_TRAILING_NUMBER_RE = re.compile(r"\d+$")
+_BLOCK_SECTOR_BYTES = 512  # /sys/.../size is always reported in 512-byte units
+_SYS_BLOCK = Path("/sys/class/block")
+
 
 def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
@@ -29,6 +63,79 @@ def _clamp(value: float, low: float, high: float) -> float:
 
 def _round(value: Any, digits: int = 1) -> float:
     return round(float(value), digits)
+
+
+def _is_pseudo_disk(name: str) -> bool:
+    """Return True for loop/ram/zram devices that are not real storage."""
+    return bool(_PSEUDO_DISK_RE.match(name or ""))
+
+
+def _is_physical_partition(device: str, fstype: str) -> bool:
+    if not device:
+        return False
+    if (fstype or "").lower() in _PSEUDO_FS_TYPES:
+        return False
+    return not device.startswith(_PSEUDO_DEVICE_PREFIXES)
+
+
+def _physical_disk_names(names: Set[str]) -> Set[str]:
+    """Drop partition entries when their parent block device is present."""
+    physical: Set[str] = set()
+    for name in names:
+        base_found = False
+        for candidate in (
+            _PARTITION_SUFFIX_RE.sub("", name),
+            _TRAILING_NUMBER_RE.sub("", name),
+        ):
+            if candidate and candidate != name and candidate in names:
+                base_found = True
+                break
+        if not base_found:
+            physical.add(name)
+    return physical
+
+
+def _base_disk_name(device: str, known_disks: Set[str]) -> str:
+    """Map a partition device to its physical disk name.
+
+    ``/dev/nvme0n1p2`` -> ``nvme0n1``, ``/dev/sda1`` -> ``sda``.  The
+    ``known_disks`` set comes from ``disk_io_counters(perdisk=True)`` so
+    unusual device names are preserved untouched.
+    """
+    name = os.path.basename(device.rstrip("/"))
+    if not name:
+        return device
+    if name in known_disks:
+        return name
+    candidates = [
+        _PARTITION_SUFFIX_RE.sub("", name),
+        _TRAILING_NUMBER_RE.sub("", name),
+    ]
+    for candidate in candidates:
+        if candidate and candidate in known_disks:
+            return candidate
+    return name
+
+
+def _block_device_size_mb(name: str) -> float:
+    """Read a block device's capacity from sysfs (Linux only)."""
+    if not name:
+        return 0.0
+    try:
+        raw = (_SYS_BLOCK / name / "size").read_text(encoding="ascii").strip()
+        return int(raw) * _BLOCK_SECTOR_BYTES / _MB
+    except (OSError, ValueError):
+        return 0.0
+
+
+def _preferred_mountpoint(current: str, candidate: str) -> str:
+    if not current:
+        return candidate
+    if candidate == os.sep:
+        return candidate
+    if current == os.sep:
+        return current
+    return candidate if len(candidate) < len(current) else current
 
 
 class MetricsBroadcaster:
@@ -198,12 +305,13 @@ class MetricsCollector:
             logger.debug("Could not prime process counters", exc_info=True)
 
     def collect(self) -> Dict[str, Any]:
+        disks = self._collect_disks()
         point = MetricPoint(
             timestamp=float(self._clock()),
             cpu=self._collect_cpu(),
             temperature_c=self._read_temperature(),
             memory=self._collect_memory(),
-            disk=self._collect_disk(),
+            disks=disks,
             network=self._collect_network(),
             top_processes=self._collect_processes(),
         )
@@ -241,30 +349,187 @@ class MetricsCollector:
             logger.debug("Memory metrics unavailable", exc_info=True)
             return {"total": 0.0, "available": 0.0, "percent": 0.0}
 
-    def _collect_disk(self) -> Dict[str, Any]:
-        total = used = percent = 0.0
-        read_bytes = write_bytes = 0
+    def _disk_io(
+        self,
+    ) -> "tuple[Dict[str, Any], Optional[Any]]":
+        """Return per-disk I/O counters and an aggregate fallback."""
+        per_disk: Dict[str, Any] = {}
+        aggregate = None
         try:
-            usage = psutil.disk_usage(os.path.abspath(os.sep))
-            total = _round(usage.total / _MB, 1)
-            used = _round(usage.used / _MB, 1)
-            percent = _round(usage.percent, 1)
+            raw = psutil.disk_io_counters(perdisk=True)
+        except TypeError:
+            # Some platforms/fakes do not accept ``perdisk``.
+            raw = None
         except Exception:
-            logger.debug("Disk usage unavailable", exc_info=True)
+            logger.debug("Per-disk I/O counters unavailable", exc_info=True)
+            raw = None
+        if isinstance(raw, dict):
+            filtered = {
+                str(name): counters
+                for name, counters in raw.items()
+                if name and not _is_pseudo_disk(str(name))
+            }
+            per_disk = {
+                name: filtered[name] for name in _physical_disk_names(set(filtered))
+            }
+        elif raw is not None and hasattr(raw, "read_bytes"):
+            # A fake or platform ignored ``perdisk=True`` and returned totals.
+            aggregate = raw
+        if not per_disk and aggregate is None:
+            try:
+                aggregate = psutil.disk_io_counters()
+            except Exception:
+                logger.debug("Disk I/O counters unavailable", exc_info=True)
+                aggregate = None
+        return per_disk, aggregate
+
+    def _collect_disks(self) -> List[Dict[str, Any]]:
+        """Collect every physical disk attached to the host.
+
+        Mounted partitions are grouped by their underlying block device, so a
+        single physical disk with several partitions produces one entry with
+        summed usage.  Disks that are not mounted (for example a second drive
+        with foreign filesystems) are still reported using I/O counters.
+        """
+        io_counters, aggregate_io = self._disk_io()
+        known_disks = set(io_counters)
+        disks: Dict[str, Dict[str, Any]] = {}
+        seen_devices: Set[str] = set()
+
         try:
-            io_counters = psutil.disk_io_counters()
-            if io_counters is not None:
-                read_bytes = int(io_counters.read_bytes)
-                write_bytes = int(io_counters.write_bytes)
+            partitions = psutil.disk_partitions(all=False)
+        except TypeError:
+            try:
+                partitions = psutil.disk_partitions()
+            except Exception:
+                logger.debug("Disk partitions unavailable", exc_info=True)
+                partitions = None
         except Exception:
-            logger.debug("Disk I/O counters unavailable", exc_info=True)
-        return {
-            "total": total,
-            "used": used,
-            "percent": percent,
-            "read_bytes": read_bytes,
-            "write_bytes": write_bytes,
-        }
+            logger.debug("Disk partitions unavailable", exc_info=True)
+            partitions = None
+
+        for partition in list(partitions or []):
+            device = str(getattr(partition, "device", "") or "")
+            mountpoint = str(getattr(partition, "mountpoint", "") or "")
+            fstype = str(getattr(partition, "fstype", "") or "")
+            if not device or not mountpoint:
+                continue
+            if not _is_physical_partition(device, fstype):
+                continue
+            if device in seen_devices:
+                continue
+            seen_devices.add(device)
+
+            name = _base_disk_name(device, known_disks)
+            entry = disks.get(name)
+            if entry is None:
+                if name in known_disks:
+                    disk_device = f"/dev/{name}"
+                elif device.startswith("/dev/"):
+                    disk_device = device
+                else:
+                    disk_device = name
+                entry = {
+                    "name": name,
+                    "device": disk_device,
+                    "mountpoint": mountpoint,
+                    "mountpoints": [mountpoint],
+                    "fstype": fstype,
+                    "total": 0.0,
+                    "used": 0.0,
+                    "percent": 0.0,
+                    "read_bytes": 0,
+                    "write_bytes": 0,
+                }
+                disks[name] = entry
+
+            if mountpoint not in entry["mountpoints"]:
+                entry["mountpoints"].append(mountpoint)
+            preferred = _preferred_mountpoint(entry["mountpoint"], mountpoint)
+            if preferred != entry["mountpoint"]:
+                entry["mountpoint"] = preferred
+                entry["fstype"] = fstype
+            elif not entry["fstype"]:
+                entry["fstype"] = fstype
+
+            try:
+                usage = psutil.disk_usage(mountpoint)
+            except Exception:
+                logger.debug(
+                    "Disk usage unavailable for %s", mountpoint, exc_info=True
+                )
+                continue
+            entry["total"] += float(usage.total) / _MB
+            entry["used"] += float(usage.used) / _MB
+
+        # Physical disks without mounted partitions are still connected.
+        for name in io_counters:
+            if name in disks:
+                continue
+            disks[name] = {
+                "name": name,
+                "device": f"/dev/{name}",
+                "mountpoint": "",
+                "mountpoints": [],
+                "fstype": "",
+                "total": _block_device_size_mb(name),
+                "used": 0.0,
+                "percent": 0.0,
+                "read_bytes": 0,
+                "write_bytes": 0,
+            }
+
+        # Keep the old root-filesystem fallback when partitions are hidden
+        # (containers, restricted platforms, fakes without disk_partitions).
+        if not disks:
+            mountpoint = os.path.abspath(os.sep)
+            entry = {
+                "name": mountpoint or os.sep,
+                "device": mountpoint or os.sep,
+                "mountpoint": mountpoint,
+                "mountpoints": [mountpoint],
+                "fstype": "",
+                "total": 0.0,
+                "used": 0.0,
+                "percent": 0.0,
+                "read_bytes": 0,
+                "write_bytes": 0,
+            }
+            try:
+                usage = psutil.disk_usage(mountpoint)
+                entry["total"] = float(usage.total) / _MB
+                entry["used"] = float(usage.used) / _MB
+            except Exception:
+                logger.debug("Disk usage unavailable", exc_info=True)
+            disks[entry["name"]] = entry
+
+        aggregate_assigned = False
+        result: List[Dict[str, Any]] = []
+        for entry in disks.values():
+            counters = io_counters.get(entry["name"])
+            if counters is not None:
+                entry["read_bytes"] = int(getattr(counters, "read_bytes", 0) or 0)
+                entry["write_bytes"] = int(getattr(counters, "write_bytes", 0) or 0)
+            elif aggregate_io is not None and not io_counters and not aggregate_assigned:
+                # Per-disk counters are not supported: report the total once.
+                entry["read_bytes"] = int(getattr(aggregate_io, "read_bytes", 0) or 0)
+                entry["write_bytes"] = int(getattr(aggregate_io, "write_bytes", 0) or 0)
+                aggregate_assigned = True
+
+            total = max(0.0, float(entry["total"]))
+            used = max(0.0, float(entry["used"]))
+            if total > 0:
+                used = min(used, total)
+            entry["total"] = _round(total, 1)
+            entry["used"] = _round(used, 1)
+            entry["percent"] = _round(
+                (used / total * 100.0) if total > 0 else 0.0, 1
+            )
+            entry["mountpoints"] = sorted(set(entry["mountpoints"]))
+            result.append(entry)
+
+        result.sort(key=lambda item: (not item["mountpoint"], item["name"]))
+        return result
 
     def _collect_network(self) -> Dict[str, Any]:
         try:

@@ -21,10 +21,24 @@ class MemoryMetrics(BaseModel):
     percent: float = Field(0.0, description="Used memory, percent")
 
 
-class DiskMetrics(BaseModel):
-    total: float = Field(0.0, description="Total disk space, MB")
-    used: float = Field(0.0, description="Used disk space, MB")
-    percent: float = Field(0.0, description="Used disk space, percent")
+class DiskInfo(BaseModel):
+    """One physical block device attached to the host."""
+
+    name: str = Field("", description="Physical disk name, e.g. nvme0n1 or sda")
+    device: str = Field("", description="Block device path, e.g. /dev/nvme0n1")
+    mountpoint: str = Field("", description="Primary mount point; empty if not mounted")
+    mountpoints: List[str] = Field(
+        default_factory=list, description="All mount points of the disk's partitions"
+    )
+    fstype: str = Field("", description="Filesystem type of the primary mount")
+    total: float = Field(
+        0.0,
+        description="Mounted partitions size, or device capacity when unmounted, MB",
+    )
+    used: float = Field(0.0, description="Used space on mounted partitions, MB")
+    percent: float = Field(
+        0.0, description="Used space, percent; 0 when usage is unavailable"
+    )
     read_bytes: int = Field(0, description="Cumulative bytes read")
     write_bytes: int = Field(0, description="Cumulative bytes written")
 
@@ -48,7 +62,9 @@ class MetricPoint(BaseModel):
     cpu: CpuMetrics = Field(default_factory=CpuMetrics)
     temperature_c: Optional[float] = Field(None, description="SoC temperature, Celsius")
     memory: MemoryMetrics = Field(default_factory=MemoryMetrics)
-    disk: DiskMetrics = Field(default_factory=DiskMetrics)
+    disks: List[DiskInfo] = Field(
+        default_factory=list, description="One entry per physical disk"
+    )
     network: NetworkMetrics = Field(default_factory=NetworkMetrics)
     top_processes: List[ProcessInfo] = Field(default_factory=list)
 

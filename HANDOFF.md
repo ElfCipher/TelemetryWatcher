@@ -14,8 +14,8 @@
 
 ## 2. Текущее состояние
 
-- Версия: `1.0.0`, пакет `telemetry`, модуль `telemetry`.
-- Тесты: **56 passed** (`pytest`).
+- Версия: `1.2.0`, пакет `telemetry`, модуль `telemetry`.
+- Тесты: **57 passed** (`pytest`).
 - Линтер: **ruff — all checks passed**.
 - Сборка: wheel и sdist успешно собираются.
 - Пробные запуски: REST, WebSocket, браузер, SQLite, auth — проверены.
@@ -68,7 +68,15 @@
 
 - `MetricsCollector.collect()` собирает точку:
   - CPU: `psutil.cpu_percent()` + `percpu=True`, load average через `os.getloadavg()`;
-  - память/диск в МБ (MiB), сеть — накопительные байты;
+  - память в МБ (MiB), сеть — накопительные байты;
+  - диски: `psutil.disk_partitions(all=False)` перечисляет все физические
+    разделы, `psutil.disk_usage()` вызывается для каждой точки монтирования;
+    разделы группируются по базовому устройству (`nvme0n1p2` → `nvme0n1`,
+    `sda1` → `sda`). Используются и `psutil.disk_io_counters(perdisk=True)`,
+    поэтому даже несмонтированный физический диск попадает в `disks`
+    (с нулевым объёмом, но с I/O). Loop/ram/zram/squashfs и pseudo-FS
+    (`tmpfs`, `overlay`, `proc`, ...) отфильтровываются. Если разделы
+    недоступны, сохраняется старый fallback на `disk_usage("/")`;
   - температура: сначала sysfs `/sys/class/thermal/thermal_zone0/temp`,
     затем `psutil.sensors_temperatures()`, иначе `None`;
   - топ-процессы через `psutil.process_iter(attrs=...)`, сортировка по CPU,
@@ -119,7 +127,14 @@
 | GET | `/health` | статус, интервал, число точек, версия, `auth_required`; вне auth |
 | WS | `/ws/metrics` | latest + поток точек, команда `set_interval:<sec>` |
 
-- Экспорт CSV: `timestamp,cpu_percent,mem_percent,temp_c,disk_percent,net_sent,net_recv,mem_used_mb,mem_total_mb,disk_used_mb,disk_total_mb,net_packets_sent,net_packets_recv`.
+- Точка содержит `disk` (агрегат по всем физическим дискам) и
+  `disks: List[DiskInfo]` — по элементу на физический диск. Поля `DiskInfo`:
+  `name`, `device`, `mountpoint`, `mountpoints`, `fstype`, `total`, `used`,
+  `percent`, `read_bytes`, `write_bytes`. Агрегат `disk` — сумма `total`/`used`
+  и I/O по всем физическим дискам; старые точки без `disks` читаются с `[]`.
+- Экспорт CSV: `timestamp,cpu_percent,mem_percent,temp_c,disk_percent,net_sent,net_recv,mem_used_mb,mem_total_mb,disk_used_mb,disk_total_mb,net_packets_sent,net_packets_recv,disks`;
+  последняя колонка `disks` — JSON-массив `DiskInfo` (csv-модуль экранирует
+  кавычки). Старые агрегатные колонки сохранены для совместимости.
 - `Content-Disposition` без кавычек:
   `attachment; filename=telemetry_<start>_<end>.csv`.
 - Временные метки в имени файла форматируются без scientific notation
@@ -166,7 +181,21 @@ CLI: `--host`, `--port`, `--interval`, `--buffer-size`, `--sqlite`, `--token`,
 ### Frontend
 
 - Тёмный адаптивный интерфейс, Chart.js 4.4.7 локально (офлайн).
-- Карточки CPU/температура/RAM/диск/приём/отдача.
+- Карточки CPU/температура/RAM/приём/отдача и одна общая карточка «Диски»
+  (`#disk-card`, статический `<details>` в `index.html`). В свёрнутом виде:
+  агрегатный процент, занято/всего и количество дисков; при раскрытии —
+  список всех физических дисков, по каждому устройство, ФС, все точки
+  монтирования, занято/свободно/всего, полоса заполнения и накопительные
+  чтение/запись. Раскрытая карточка занимает всю ширину сетки.
+- `renderDiskCard(disks)` обновляет только содержимое статического `<details>`,
+  поэтому состояние `open` не сбрасывается между точками (точки приходят
+  каждые N секунд) и не требует хранения по `data-disk`.
+  Несмонтированный диск показывается как «не смонтирован» с прочерками
+  вместо занятого/процента. В старых точках без `disks` интерфейс строит один
+  элемент из агрегатного `disk`.
+- `index.html` подключает `style.css?v=...` и `app.js?v=...` — при изменениях
+  фронтенда версию в query нужно поднимать, иначе браузер может держать
+  старые ассеты в кэше.
 - Графики нагрузки (CPU/RAM/темп.) и сети (КБ/с).
 - Таблица топ-процессов.
 - Смена интервала через `POST /api/v1/config`.
@@ -201,11 +230,15 @@ cd /home/stas/Telemetry
 - `test_storage.py` — latest/snapshot, ring buffer, history/step, preload,
   конкурентные добавления, SQLite roundtrip, фоновый flush, clear.
 - `test_collector.py` — единицы, температура sysfs/psutil/None, graceful
-  fallback, сортировка и лимит процессов, load average fallback, scheduler,
-  set_interval, broadcaster.
-- `test_api.py` — 503 на пустом буфере, метрики, history-валидация, процессы,
-  config, CSV/JSON export, имя файла, статика, health (`auth_required`),
-  `/auth/verify`, auth, default app.
+  fallback, сбор всех физических дисков (группировка разделов, фильтрация
+  loop/tmpfs, I/O и агрегат), сортировка и лимит процессов, load average
+  fallback, scheduler, set_interval, broadcaster.
+- `test_api.py` — 503 на пустом буфере, метрики (включая `disks`),
+  history-валидация, процессы, config, CSV/JSON export (колонка `disks`),
+  имя файла, статика, health (`auth_required`), `/auth/verify`, auth,
+  default app.
+- Фикстура `collector` мокает `psutil.boot_time()` на `123456`, чтобы
+  `/auth/verify`-тесты не зависели от реального времени загрузки машины.
 - `test_websocket.py` — latest, команды, ошибки, ping, поток точек, auth.
 
 Особенности тестовой инфраструктуры:
@@ -229,8 +262,8 @@ cd /home/stas/Telemetry
 Артефакты:
 
 ```text
-dist/telemetry-1.1.0-py3-none-any.whl
-dist/telemetry-1.1.0.tar.gz
+dist/telemetry-1.2.0-py3-none-any.whl
+dist/telemetry-1.2.0.tar.gz
 ```
 
 В wheel включены `telemetry/frontend/*` и `frontend/vendor/chart.umd.min.js`
@@ -239,7 +272,7 @@ dist/telemetry-1.1.0.tar.gz
 Проверка установленного пакета:
 
 ```bash
-.venv/bin/python -m pip install --no-deps --force-reinstall dist/telemetry-1.1.0-py3-none-any.whl
+.venv/bin/python -m pip install --no-deps --force-reinstall dist/telemetry-1.2.0-py3-none-any.whl
 .venv/bin/python -c "from telemetry.config import Settings; print(Settings().frontend_dir)"
 ```
 

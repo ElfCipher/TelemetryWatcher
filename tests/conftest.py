@@ -30,6 +30,7 @@ def make_point():
         disk_percent: float = 40.5,
         read_bytes: int = 123456,
         write_bytes: int = 654321,
+        disks: Optional[List[Dict[str, Any]]] = None,
         net_sent: int = 987654,
         net_recv: int = 1234567,
         packets_sent: int = 1000,
@@ -49,13 +50,22 @@ def make_point():
                 "available": mem_available,
                 "percent": mem_percent,
             },
-            disk={
-                "total": disk_total,
-                "used": disk_used,
-                "percent": disk_percent,
-                "read_bytes": read_bytes,
-                "write_bytes": write_bytes,
-            },
+            disks=disks
+            if disks is not None
+            else [
+                {
+                    "name": "sda",
+                    "device": "/dev/sda",
+                    "mountpoint": "/",
+                    "mountpoints": ["/"],
+                    "fstype": "ext4",
+                    "total": disk_total,
+                    "used": disk_used,
+                    "percent": disk_percent,
+                    "read_bytes": read_bytes,
+                    "write_bytes": write_bytes,
+                }
+            ],
             network={
                 "bytes_sent": net_sent,
                 "bytes_recv": net_recv,
@@ -95,7 +105,11 @@ def storage() -> MetricsStorage:
 
 
 @pytest.fixture
-def collector(storage: MetricsStorage) -> MetricsCollector:
+def collector(storage: MetricsStorage, monkeypatch) -> MetricsCollector:
+    # Keep /auth/verify deterministic across machines and reboots.
+    monkeypatch.setattr(
+        "telemetry.collector.psutil.boot_time", lambda: 123456.0
+    )
     return MetricsCollector(storage, interval_sec=2.0)
 
 
