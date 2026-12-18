@@ -53,8 +53,10 @@ _PSEUDO_DEVICE_PREFIXES = ("/dev/loop", "/dev/ram", "/dev/zram", "/dev/fd")
 _PSEUDO_DISK_RE = re.compile(r"^(?:loop|ram|zram|fd)\d*$")
 _PARTITION_SUFFIX_RE = re.compile(r"p\d+$")
 _TRAILING_NUMBER_RE = re.compile(r"\d+$")
+_MD_DEVICE_RE = re.compile(r"^md\d+$")
 _BLOCK_SECTOR_BYTES = 512  # /sys/.../size is always reported in 512-byte units
 _SYS_BLOCK = Path("/sys/class/block")
+_DM_RAID_UUID_PREFIXES = ("DMRAID", "MDRAID", "RAID-")
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -115,6 +117,79 @@ def _base_disk_name(device: str, known_disks: Set[str]) -> str:
         if candidate and candidate in known_disks:
             return candidate
     return name
+
+
+def _device_name_candidates(device: str) -> Set[str]:
+    """Return the device basename and possible parent block device names."""
+    name = os.path.basename(device.rstrip("/"))
+    candidates: Set[str] = {name} if name else set()
+    for candidate in (
+        _PARTITION_SUFFIX_RE.sub("", name),
+        _TRAILING_NUMBER_RE.sub("", name),
+    ):
+        if candidate:
+            candidates.add(candidate)
+    return candidates
+
+
+def _is_raid_array(name: str) -> bool:
+    """Return True when a sysfs block device is a RAID array."""
+    if not name:
+        return False
+    if _MD_DEVICE_RE.match(name):
+        return True
+    if name.startswith("dm-"):
+        # Device-mapper RAID (dm-raid) exposes its role in the UUID.
+        try:
+            uuid = (_SYS_BLOCK / name / "dm" / "uuid").read_text(
+                encoding="ascii"
+            ).strip()
+        except (OSError, ValueError):
+            return False
+        return uuid.upper().startswith(_DM_RAID_UUID_PREFIXES)
+    return False
+
+
+def _raid_member_names() -> Set[str]:
+    """Return block device names that are members of a RAID array.
+
+    Linux exposes RAID topology in sysfs: an array lists its members under
+    ``/sys/class/block/md0/slaves`` and every member has a holder symlink
+    back to the array (``/sys/class/block/sda/holders/md0``).  Both the
+    array and its members report the same capacity and I/O, so member
+    devices are hidden from telemetry to avoid duplicate entries.
+    """
+    members: Set[str] = set()
+    try:
+        entries = os.listdir(_SYS_BLOCK)
+    except OSError:
+        return members
+    for entry in entries:
+        if not _is_raid_array(entry):
+            continue
+        try:
+            members.update(os.listdir(_SYS_BLOCK / entry / "slaves"))
+        except OSError:
+            continue
+    for entry in entries:
+        if entry in members:
+            continue
+        try:
+            holders = os.listdir(_SYS_BLOCK / entry / "holders")
+        except OSError:
+            continue
+        if any(_is_raid_array(holder) for holder in holders):
+            members.add(entry)
+    # A whole disk whose partitions are RAID members (sda1 -> md0) must be
+    # hidden as well, otherwise it is reported alongside the array.
+    known = set(entries)
+    expanded: Set[str] = set()
+    for member in members:
+        expanded.add(member)
+        for candidate in _device_name_candidates(member):
+            if candidate in known:
+                expanded.add(candidate)
+    return expanded
 
 
 def _block_device_size_mb(name: str) -> float:
@@ -351,8 +426,10 @@ class MetricsCollector:
 
     def _disk_io(
         self,
+        raid_members: Optional[Set[str]] = None,
     ) -> "tuple[Dict[str, Any], Optional[Any]]":
         """Return per-disk I/O counters and an aggregate fallback."""
+        hidden = raid_members or set()
         per_disk: Dict[str, Any] = {}
         aggregate = None
         try:
@@ -367,7 +444,9 @@ class MetricsCollector:
             filtered = {
                 str(name): counters
                 for name, counters in raw.items()
-                if name and not _is_pseudo_disk(str(name))
+                if name
+                and not _is_pseudo_disk(str(name))
+                and str(name) not in hidden
             }
             per_disk = {
                 name: filtered[name] for name in _physical_disk_names(set(filtered))
@@ -391,7 +470,8 @@ class MetricsCollector:
         summed usage.  Disks that are not mounted (for example a second drive
         with foreign filesystems) are still reported using I/O counters.
         """
-        io_counters, aggregate_io = self._disk_io()
+        raid_members = _raid_member_names()
+        io_counters, aggregate_io = self._disk_io(raid_members)
         known_disks = set(io_counters)
         disks: Dict[str, Dict[str, Any]] = {}
         seen_devices: Set[str] = set()
@@ -415,6 +495,8 @@ class MetricsCollector:
             if not device or not mountpoint:
                 continue
             if not _is_physical_partition(device, fstype):
+                continue
+            if _device_name_candidates(device) & raid_members:
                 continue
             if device in seen_devices:
                 continue
@@ -464,7 +546,7 @@ class MetricsCollector:
 
         # Physical disks without mounted partitions are still connected.
         for name in io_counters:
-            if name in disks:
+            if name in disks or name in raid_members:
                 continue
             disks[name] = {
                 "name": name,

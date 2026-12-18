@@ -179,6 +179,114 @@ def test_collect_all_physical_disks(fake_psutil, tmp_path):
     assert disks["sdc"]["total"] == 0.0
 
 
+def test_collect_disks_hides_md_raid_members(fake_psutil, tmp_path, monkeypatch):
+    mib = 1024**2
+    sys_block = tmp_path / "block"
+    (sys_block / "md0" / "slaves").mkdir(parents=True)
+    (sys_block / "md0" / "slaves" / "sda").write_text("", encoding="ascii")
+    (sys_block / "md0" / "slaves" / "sdb").write_text("", encoding="ascii")
+    (sys_block / "md0" / "size").write_text("4194304\n", encoding="ascii")
+    for member in ("sda", "sdb"):
+        (sys_block / member / "holders" / "md0").mkdir(parents=True)
+        (sys_block / member / "size").write_text("4194304\n", encoding="ascii")
+    (sys_block / "sdc" / "holders").mkdir(parents=True)
+    (sys_block / "sdc" / "size").write_text("8388608\n", encoding="ascii")
+    monkeypatch.setattr(collector_module, "_SYS_BLOCK", sys_block)
+
+    fake_psutil.partitions = [
+        SimpleNamespace(device="/dev/md0p1", mountpoint="/", fstype="ext4"),
+        SimpleNamespace(device="/dev/sdc1", mountpoint="/data", fstype="ext4"),
+    ]
+    fake_psutil.disk_usage_map = {
+        "/": SimpleNamespace(total=100 * mib, used=40 * mib, percent=40.0),
+        "/data": SimpleNamespace(total=200 * mib, used=50 * mib, percent=25.0),
+    }
+    fake_psutil.disk_io_per_disk = {
+        "md0": SimpleNamespace(read_bytes=100, write_bytes=200),
+        "md0p1": SimpleNamespace(read_bytes=10, write_bytes=20),
+        "sda": SimpleNamespace(read_bytes=1, write_bytes=2),
+        "sdb": SimpleNamespace(read_bytes=3, write_bytes=4),
+        "sdc": SimpleNamespace(read_bytes=5, write_bytes=6),
+    }
+
+    point = MetricsCollector(MetricsStorage()).collect()
+    disks = {disk["name"]: disk for disk in point["disks"]}
+
+    assert set(disks) == {"md0", "sdc"}
+    assert disks["md0"]["device"] == "/dev/md0"
+    assert disks["md0"]["total"] == 100.0
+    assert disks["md0"]["used"] == 40.0
+    assert disks["md0"]["read_bytes"] == 100
+    assert disks["md0"]["write_bytes"] == 200
+    assert disks["sdc"]["total"] == 200.0
+    assert disks["sdc"]["read_bytes"] == 5
+
+
+def test_collect_disks_hides_dm_raid_members(fake_psutil, tmp_path, monkeypatch):
+    mib = 1024**2
+    sys_block = tmp_path / "block"
+    (sys_block / "dm-1" / "dm").mkdir(parents=True)
+    (sys_block / "dm-1" / "dm" / "uuid").write_text(
+        "DMRAID-123456\n", encoding="ascii"
+    )
+    for member in ("sda", "sdb"):
+        (sys_block / member / "holders" / "dm-1").mkdir(parents=True)
+    (sys_block / "dm-0" / "dm").mkdir(parents=True)
+    (sys_block / "dm-0" / "dm" / "uuid").write_text("LVM-abcdef\n", encoding="ascii")
+    monkeypatch.setattr(collector_module, "_SYS_BLOCK", sys_block)
+
+    fake_psutil.partitions = [
+        SimpleNamespace(device="/dev/dm-0", mountpoint="/", fstype="ext4"),
+    ]
+    fake_psutil.disk_usage_map = {
+        "/": SimpleNamespace(total=100 * mib, used=40 * mib, percent=40.0),
+    }
+    fake_psutil.disk_io_per_disk = {
+        "dm-0": SimpleNamespace(read_bytes=10, write_bytes=20),
+        "dm-1": SimpleNamespace(read_bytes=100, write_bytes=200),
+        "sda": SimpleNamespace(read_bytes=1, write_bytes=2),
+        "sdb": SimpleNamespace(read_bytes=3, write_bytes=4),
+    }
+
+    point = MetricsCollector(MetricsStorage()).collect()
+    disks = {disk["name"]: disk for disk in point["disks"]}
+
+    assert set(disks) == {"dm-0", "dm-1"}
+    assert disks["dm-0"]["mountpoint"] == "/"
+    assert disks["dm-0"]["total"] == 100.0
+    assert disks["dm-1"]["read_bytes"] == 100
+
+
+def test_collect_disks_hides_disk_with_raid_partitions(
+    fake_psutil, tmp_path, monkeypatch
+):
+    mib = 1024**2
+    sys_block = tmp_path / "block"
+    (sys_block / "md0" / "slaves").mkdir(parents=True)
+    (sys_block / "md0" / "slaves" / "sda1").write_text("", encoding="ascii")
+    (sys_block / "sda" / "holders").mkdir(parents=True)
+    (sys_block / "sda1" / "holders" / "md0").mkdir(parents=True)
+    monkeypatch.setattr(collector_module, "_SYS_BLOCK", sys_block)
+
+    fake_psutil.partitions = [
+        SimpleNamespace(device="/dev/md0", mountpoint="/", fstype="ext4"),
+    ]
+    fake_psutil.disk_usage_map = {
+        "/": SimpleNamespace(total=100 * mib, used=40 * mib, percent=40.0),
+    }
+    fake_psutil.disk_io_per_disk = {
+        "md0": SimpleNamespace(read_bytes=100, write_bytes=200),
+        "sda": SimpleNamespace(read_bytes=1, write_bytes=2),
+    }
+
+    point = MetricsCollector(MetricsStorage()).collect()
+    disks = {disk["name"]: disk for disk in point["disks"]}
+
+    assert set(disks) == {"md0"}
+    assert disks["md0"]["mountpoint"] == "/"
+    assert disks["md0"]["total"] == 100.0
+
+
 def test_temperature_from_psutil(fake_psutil, tmp_path):
     fake_psutil.temperatures = {
         "cpu_thermal": [SimpleNamespace(current=55.5)],

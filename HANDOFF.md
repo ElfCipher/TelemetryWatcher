@@ -14,8 +14,8 @@
 
 ## 2. Текущее состояние
 
-- Версия: `1.2.0`, пакет `telemetry`, модуль `telemetry`.
-- Тесты: **57 passed** (`pytest`).
+- Версия: `1.3.0`, пакет `telemetry`, модуль `telemetry`.
+- Тесты: **60 passed** (`pytest`).
 - Линтер: **ruff — all checks passed**.
 - Сборка: wheel и sdist успешно собираются.
 - Пробные запуски: REST, WebSocket, браузер, SQLite, auth — проверены.
@@ -75,8 +75,12 @@
     `sda1` → `sda`). Используются и `psutil.disk_io_counters(perdisk=True)`,
     поэтому даже несмонтированный физический диск попадает в `disks`
     (с нулевым объёмом, но с I/O). Loop/ram/zram/squashfs и pseudo-FS
-    (`tmpfs`, `overlay`, `proc`, ...) отфильтровываются. Если разделы
-    недоступны, сохраняется старый fallback на `disk_usage("/")`;
+    (`tmpfs`, `overlay`, `proc`, ...) отфильтровываются. Диски-члены RAID
+    скрываются, чтобы не дублировать массив: членство определяется через
+    sysfs (`/sys/class/block/<array>/slaves` и `holders` у md-массивов и
+    dm-raid с UUID `DMRAID*`), скрываются и целые диски, чьи партиции
+    входят в RAID. Сами массивы (`md0`, `dm-raid`) остаются в списке.
+    Если разделы недоступны, сохраняется старый fallback на `disk_usage("/")`;
   - температура: сначала sysfs `/sys/class/thermal/thermal_zone0/temp`,
     затем `psutil.sensors_temperatures()`, иначе `None`;
   - топ-процессы через `psutil.process_iter(attrs=...)`, сортировка по CPU,
@@ -231,7 +235,7 @@ cd /home/stas/Telemetry
   конкурентные добавления, SQLite roundtrip, фоновый flush, clear.
 - `test_collector.py` — единицы, температура sysfs/psutil/None, graceful
   fallback, сбор всех физических дисков (группировка разделов, фильтрация
-  loop/tmpfs, I/O и агрегат), сортировка и лимит процессов, load average
+  loop/tmpfs, I/O и агрегат), скрытие членов md- и dm-raid, сортировка и лимит процессов, load average
   fallback, scheduler, set_interval, broadcaster.
 - `test_api.py` — 503 на пустом буфере, метрики (включая `disks`),
   history-валидация, процессы, config, CSV/JSON export (колонка `disks`),
@@ -262,8 +266,8 @@ cd /home/stas/Telemetry
 Артефакты:
 
 ```text
-dist/telemetry-1.2.0-py3-none-any.whl
-dist/telemetry-1.2.0.tar.gz
+dist/telemetry-1.3.0-py3-none-any.whl
+dist/telemetry-1.3.0.tar.gz
 ```
 
 В wheel включены `telemetry/frontend/*` и `frontend/vendor/chart.umd.min.js`
@@ -272,7 +276,7 @@ dist/telemetry-1.2.0.tar.gz
 Проверка установленного пакета:
 
 ```bash
-.venv/bin/python -m pip install --no-deps --force-reinstall dist/telemetry-1.2.0-py3-none-any.whl
+.venv/bin/python -m pip install --no-deps --force-reinstall dist/telemetry-1.3.0-py3-none-any.whl
 .venv/bin/python -c "from telemetry.config import Settings; print(Settings().frontend_dir)"
 ```
 
