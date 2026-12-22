@@ -14,8 +14,8 @@
 
 ## 2. Текущее состояние
 
-- Версия: `1.3.0`, пакет `telemetry`, модуль `telemetry`.
-- Тесты: **60 passed** (`pytest`).
+- Версия: `1.3.1`, пакет `telemetry`, модуль `telemetry`.
+- Тесты: **64 passed** (`pytest`).
 - Линтер: **ruff — all checks passed**.
 - Сборка: wheel и sdist успешно собираются.
 - Пробные запуски: REST, WebSocket, браузер, SQLite, auth — проверены.
@@ -42,7 +42,16 @@
 │   ├── main.py                # CLI + uvicorn
 │   ├── config.py              # Settings, env TELEMETRY_*
 │   ├── models.py              # Pydantic-модели протокола
-│   ├── collector.py           # psutil, температура, scheduler, broadcaster
+│   ├── collector.py           # оркестратор MetricsCollector, scheduler, broadcaster
+│   ├── collectors/            # независимые Collector-ы по группам метрик
+│   │   ├── base.py            # интерфейс Collector
+│   │   ├── cpu.py
+│   │   ├── memory.py
+│   │   ├── network.py
+│   │   ├── temperature.py
+│   │   ├── processes.py
+│   │   ├── disks.py           # статическая топология дисков + динамика usage/I/O
+│   │   └── common.py
 │   ├── storage.py             # deque + asyncio.Lock + SQLite
 │   ├── api.py                 # FastAPI, REST, WS, static, auth
 │   └── frontend/
@@ -64,31 +73,39 @@
 
 ## 4. Архитектура и ключевые решения
 
-### Collector (`telemetry/collector.py`)
+### Collector (`telemetry/collector.py`, `telemetry/collectors/`)
 
-- `MetricsCollector.collect()` собирает точку:
-  - CPU: `psutil.cpu_percent()` + `percpu=True`, load average через `os.getloadavg()`;
-  - память в МБ (MiB), сеть — накопительные байты;
-  - диски: `psutil.disk_partitions(all=False)` перечисляет все физические
-    разделы, `psutil.disk_usage()` вызывается для каждой точки монтирования;
-    разделы группируются по базовому устройству (`nvme0n1p2` → `nvme0n1`,
-    `sda1` → `sda`). Используются и `psutil.disk_io_counters(perdisk=True)`,
-    поэтому даже несмонтированный физический диск попадает в `disks`
-    (с нулевым объёмом, но с I/O). Loop/ram/zram/squashfs и pseudo-FS
-    (`tmpfs`, `overlay`, `proc`, ...) отфильтровываются. Диски-члены RAID
-    скрываются, чтобы не дублировать массив: членство определяется через
-    sysfs (`/sys/class/block/<array>/slaves` и `holders` у md-массивов и
-    dm-raid с UUID `DMRAID*`), скрываются и целые диски, чьи партиции
-    входят в RAID. Сами массивы (`md0`, `dm-raid`) остаются в списке.
-    Если разделы недоступны, сохраняется старый fallback на `disk_usage("/")`;
-  - температура: сначала sysfs `/sys/class/thermal/thermal_zone0/temp`,
-    затем `psutil.sensors_temperatures()`, иначе `None`;
-  - топ-процессы через `psutil.process_iter(attrs=...)`, сортировка по CPU,
-    хранится не более `top_processes` (по умолчанию 5).
+- `Collector` (`collectors/base.py`) — интерфейс подколлектора: `collect()`
+  возвращает словарь с полями `MetricPoint` (например `{"cpu": {...}}`),
+  `prime()` прогревает rate-счётчики. `MetricsCollector` принимает список
+  `collectors` в конструкторе (по умолчанию собирает стандартный набор) и
+  только оркестрирует: добавляет timestamp, объединяет фрагменты, изолирует
+  исключения отдельного коллектора, пишет в storage и публикует в broadcaster.
+- Подколлекторы: `CpuCollector` (один вызов
+  `psutil.cpu_percent(percpu=True)`, общий процент — среднее по ядрам;
+  `os.getloadavg()`), `MemoryCollector`, `NetworkCollector`,
+  `TemperatureCollector` (sysfs `/sys/class/thermal/thermal_zone0/temp`, затем
+  `psutil.sensors_temperatures()`), `ProcessCollector` (топ по CPU;
+  `memory_percent` запрашивается только у кандидатов на попадание в топ,
+  включая все процессы с CPU на границе среза), `DisksCollector`.
+- `DisksCollector` при инициализации один раз выполняет статическое
+  обнаружение: `psutil.disk_partitions(all=False)`, RAID-членство через sysfs
+  (`slaves`/`holders` у md и dm-raid `DMRAID*`), группировку разделов по
+  базовому устройству (`nvme0n1p2` → `nvme0n1`, `sda1` → `sda`), sysfs-размеры
+  несмонтированных дисков, фильтрацию loop/ram/zram/squashfs и pseudo-FS
+  (`tmpfs`, `overlay`, `proc`, ...), fallback на `/`. В каждом `collect()`
+  обновляются только динамические данные: `disk_usage()` по сохранённым
+  точкам монтирования и `disk_io_counters(perdisk=True)`, причём I/O
+  фильтруется по уже известному набору имён дисков из топологии. Явный `refresh()`
+  пересканирует топологию. Несмонтированные физические диски попадают в
+  `disks`; члены RAID скрываются, массивы (`md0`, `dm-raid`) остаются.
 - Все подсистемы обёрнуты в `try/except`: недоступный датчик/счётчик не ломает
   точку, поля получают нули/`None`.
 - Сбор выполняется в `asyncio.to_thread(self.collect)`, чтобы не блокировать
   event loop.
+- Для обратной совместимости тестов `telemetry.collector` хранит атрибуты
+  `psutil`, `os`, `_SYS_BLOCK`; стандартные подколлекторы получают psutil,
+  loadavg и sysfs-путь при создании из `MetricsCollector`.
 - Фоновый scheduler — `asyncio.create_task`; интервал меняется через
   `asyncio.Event` (`set_interval` будит цикл, новое значение применяется сразу).
 - `MetricsBroadcaster` — fan-out в `asyncio.Queue` подписчиков WS; при
@@ -235,8 +252,12 @@ cd /home/stas/Telemetry
   конкурентные добавления, SQLite roundtrip, фоновый flush, clear.
 - `test_collector.py` — единицы, температура sysfs/psutil/None, graceful
   fallback, сбор всех физических дисков (группировка разделов, фильтрация
-  loop/tmpfs, I/O и агрегат), скрытие членов md- и dm-raid, сортировка и лимит процессов, load average
-  fallback, scheduler, set_interval, broadcaster.
+  loop/tmpfs, I/O и агрегат), скрытие членов md- и dm-raid, однократное
+  обнаружение топологии дисков (usage обновляется каждый сбор), композиция
+  пользовательских коллекторов и изоляция их ошибок, один вызов
+  `cpu_percent(percpu=True)`, отложенный `memory_percent` для процессов,
+  сортировка и лимит процессов, load average fallback, scheduler,
+  set_interval, broadcaster.
 - `test_api.py` — 503 на пустом буфере, метрики (включая `disks`),
   history-валидация, процессы, config, CSV/JSON export (колонка `disks`),
   имя файла, статика, health (`auth_required`), `/auth/verify`, auth,
@@ -266,8 +287,8 @@ cd /home/stas/Telemetry
 Артефакты:
 
 ```text
-dist/telemetry-1.3.0-py3-none-any.whl
-dist/telemetry-1.3.0.tar.gz
+dist/telemetry-1.3.1-py3-none-any.whl
+dist/telemetry-1.3.1.tar.gz
 ```
 
 В wheel включены `telemetry/frontend/*` и `frontend/vendor/chart.umd.min.js`
@@ -276,7 +297,7 @@ dist/telemetry-1.3.0.tar.gz
 Проверка установленного пакета:
 
 ```bash
-.venv/bin/python -m pip install --no-deps --force-reinstall dist/telemetry-1.3.0-py3-none-any.whl
+.venv/bin/python -m pip install --no-deps --force-reinstall dist/telemetry-1.3.1-py3-none-any.whl
 .venv/bin/python -c "from telemetry.config import Settings; print(Settings().frontend_dir)"
 ```
 

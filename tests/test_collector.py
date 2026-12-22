@@ -8,7 +8,9 @@ from typing import Any, Dict, List
 import pytest
 
 import telemetry.collector as collector_module
-from telemetry.collector import MetricsBroadcaster, MetricsCollector
+from telemetry.collector import Collector, MetricsBroadcaster, MetricsCollector
+from telemetry.collectors import CpuCollector, ProcessCollector
+from telemetry.collectors import disks as disks_module
 from telemetry.storage import MetricsStorage
 
 
@@ -432,3 +434,146 @@ async def test_collector_publish_forwards_to_subscribers(make_point):
     async with collector.broadcaster.subscribe() as queue:
         collector.publish(point)
         assert (await queue.get())["timestamp"] == 77.0
+
+
+def test_disk_topology_discovered_once(fake_psutil, monkeypatch):
+    calls = {"partitions": 0, "raid": 0, "usage": 0}
+    original_partitions = fake_psutil.disk_partitions
+
+    def counting_partitions(*args, **kwargs):
+        calls["partitions"] += 1
+        return original_partitions(*args, **kwargs)
+
+    original_raid = disks_module._raid_member_names
+
+    def counting_raid(sys_block):
+        calls["raid"] += 1
+        return original_raid(sys_block)
+
+    original_usage = fake_psutil.disk_usage
+
+    def counting_usage(path):
+        calls["usage"] += 1
+        return original_usage(path)
+
+    monkeypatch.setattr(fake_psutil, "disk_partitions", counting_partitions)
+    monkeypatch.setattr(disks_module, "_raid_member_names", counting_raid)
+    monkeypatch.setattr(fake_psutil, "disk_usage", counting_usage)
+
+    original_physical = disks_module._physical_disk_names
+
+    def counting_physical(names):
+        calls["physical"] += 1
+        return original_physical(names)
+
+    calls["physical"] = 0
+    monkeypatch.setattr(disks_module, "_physical_disk_names", counting_physical)
+
+    collector = MetricsCollector(MetricsStorage())
+    assert calls == {
+        "partitions": 1,
+        "raid": 1,
+        "usage": 0,
+        "physical": 1,
+    }
+
+    collector.collect()
+    collector.collect()
+    assert calls == {
+        "partitions": 1,
+        "raid": 1,
+        "usage": 2,
+        "physical": 1,
+    }
+
+
+def test_custom_collectors_are_composed():
+    class StaticCollector(Collector):
+        def __init__(self, key: str, value: Any) -> None:
+            self._key = key
+            self._value = value
+
+        def collect(self) -> Dict[str, Any]:
+            return {self._key: self._value}
+
+    class BrokenCollector(Collector):
+        def collect(self) -> Dict[str, Any]:
+            raise RuntimeError("boom")
+
+    collector = MetricsCollector(
+        MetricsStorage(),
+        clock=lambda: 99.0,
+        collectors=[
+            StaticCollector("temperature_c", 36.5),
+            BrokenCollector(),
+            StaticCollector(
+                "network",
+                {
+                    "bytes_sent": 1,
+                    "bytes_recv": 2,
+                    "packets_sent": 3,
+                    "packets_recv": 4,
+                },
+            ),
+        ],
+    )
+    point = collector.collect()
+    assert point["timestamp"] == 99.0
+    assert point["temperature_c"] == 36.5
+    assert point["network"]["bytes_recv"] == 2
+    assert point["cpu"]["percent"] == 0.0
+
+
+def test_cpu_collector_reads_per_cpu_once(fake_psutil):
+    calls = []
+    original = fake_psutil.cpu_percent
+
+    def counting_cpu_percent(interval=None, percpu=False):
+        calls.append(percpu)
+        return original(interval=interval, percpu=percpu)
+
+    fake_psutil.cpu_percent = counting_cpu_percent
+    fake_psutil.per_cpu = [10.0, 20.0, 30.0, 40.0]
+
+    point = MetricsCollector(
+        MetricsStorage(),
+        collectors=[CpuCollector(psutil_module=fake_psutil)],
+    ).collect()
+
+    assert calls == [True]
+    assert point["cpu"]["percent"] == 25.0
+    assert point["cpu"]["per_cpu"] == [10.0, 20.0, 30.0, 40.0]
+
+
+def test_process_memory_percent_only_for_top_candidates():
+    memory_calls = []
+
+    class ProcessStub:
+        def __init__(self, pid, name, cpu, memory):
+            self.info = {"pid": pid, "name": name, "cpu_percent": cpu}
+            self._memory = memory
+
+        def memory_percent(self):
+            memory_calls.append(self.info["pid"])
+            return self._memory
+
+    processes = [
+        ProcessStub(1, "one", 50.0, 1.0),
+        ProcessStub(2, "two", 40.0, 5.0),
+        ProcessStub(3, "three", 40.0, 20.0),
+        ProcessStub(4, "four", 10.0, 99.0),
+    ]
+
+    class StubPsutil:
+        def process_iter(self, attrs=None):
+            assert "memory_percent" not in (attrs or [])
+            return iter(processes)
+
+    point = MetricsCollector(
+        MetricsStorage(),
+        collectors=[ProcessCollector(top_processes=2, psutil_module=StubPsutil())],
+    ).collect()
+
+    assert [process["pid"] for process in point["top_processes"]] == [1, 3]
+    assert set(memory_calls) == {1, 2, 3}
+    assert point["top_processes"][1]["memory_percent"] == 20.0

@@ -250,7 +250,7 @@ def test_health(client):
     assert payload["status"] == "ok"
     assert payload["interval_sec"] == 2.0
     assert payload["buffered"] == 0
-    assert payload["version"] == "1.3.0"
+    assert payload["version"] == "1.3.1"
     assert payload["auth_required"] is False
 
 
